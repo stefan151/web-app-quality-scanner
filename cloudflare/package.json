@@ -1,0 +1,1 @@
+{"name":"lexbench-audit-free","private":true,"type":"module","scripts":{"test":"node --test","deploy":"wrangler deploy"},"dependencies":{"@cloudflare/playwright":"^1.4.0"},"devDependencies":{"wrangler":"^4.92.0"}}
