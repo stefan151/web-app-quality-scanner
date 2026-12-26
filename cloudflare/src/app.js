@@ -19,6 +19,7 @@ export class AuditStore {
     this.sql.exec('CREATE TABLE IF NOT EXISTS audits (id TEXT PRIMARY KEY,host TEXT NOT NULL,challenge TEXT NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL,report TEXT)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS counters (day INTEGER PRIMARY KEY,created INTEGER NOT NULL DEFAULT 0,scans INTEGER NOT NULL DEFAULT 0,last_scan INTEGER NOT NULL DEFAULT 0)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS scan_hosts (day INTEGER,host TEXT,PRIMARY KEY(day,host))');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS scan_accounts (day INTEGER,account TEXT,PRIMARY KEY(day,account))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS accounts (username TEXT PRIMARY KEY,salt TEXT NOT NULL,hash TEXT NOT NULL,created INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS account_sessions (id TEXT PRIMARY KEY,username TEXT NOT NULL,expires INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS auth_limits (bucket INTEGER,actor TEXT,count INTEGER NOT NULL,PRIMARY KEY(bucket,actor))');
@@ -34,7 +35,7 @@ export class AuditStore {
   }
   async fetch(req){
     const path=new URL(req.url).pathname,now=Date.now(),day=Math.floor(now/DAY);
-    this.sql.exec('DELETE FROM audits WHERE created < ?',now-7*DAY);this.sql.exec('DELETE FROM counters WHERE day < ?',day-1);this.sql.exec('DELETE FROM scan_hosts WHERE day < ?',day-1);this.sql.exec('DELETE FROM account_sessions WHERE expires < ?',now);
+    this.sql.exec('DELETE FROM audits WHERE created < ?',now-7*DAY);this.sql.exec('DELETE FROM counters WHERE day < ?',day-1);this.sql.exec('DELETE FROM scan_hosts WHERE day < ?',day-1);this.sql.exec('DELETE FROM scan_accounts WHERE day < ?',day-1);this.sql.exec('DELETE FROM account_sessions WHERE expires < ?',now);
     const raw=session(req),sid=raw?await digest(raw):null,user=sid?this.one('SELECT username FROM account_sessions WHERE id=? AND expires>?',sid,now)?.username:null;
     const id=user?await digest(`account:${user}`):null;
     let row=id?this.one('SELECT * FROM audits WHERE id=?',id):null;
@@ -69,9 +70,10 @@ export class AuditStore {
     if(path==='/forget'){if(row.status==='running')return show(row,this.env,user,'Wait for the current audit to finish.');this.sql.exec('DELETE FROM audits WHERE id=?',id);return redirect();}
     if(path==='/scan'){
       if(!approved(row.host,this.env.APPROVED_HOSTS)||!['ready','failed'].includes(row.status))return show(row,this.env,user,'This audit is not available to run.',true);
+      if(this.one('SELECT account FROM scan_accounts WHERE day=? AND account=?',day,id))return show(row,this.env,user,'You have used your free audit today. Your allowance resets at midnight UTC.',true);
       this.sql.exec('INSERT OR IGNORE INTO counters(day) VALUES (?)',day);const count=this.one('SELECT * FROM counters WHERE day=?',day);
       if(count.scans>=SCAN_LIMIT||now-count.last_scan<90000||this.one('SELECT host FROM scan_hosts WHERE day=? AND host=?',day,row.host))return show(row,this.env,user,'Daily or reserved scan capacity reached. Try later.',true);
-      this.sql.exec('UPDATE counters SET scans=scans+1,last_scan=? WHERE day=?',now,day);this.sql.exec('INSERT INTO scan_hosts VALUES (?,?)',day,row.host);this.sql.exec("UPDATE audits SET status='running' WHERE id=?",id);
+      this.sql.exec('UPDATE counters SET scans=scans+1,last_scan=? WHERE day=?',now,day);this.sql.exec('INSERT INTO scan_hosts VALUES (?,?)',day,row.host);this.sql.exec('INSERT INTO scan_accounts VALUES (?,?)',day,id);this.sql.exec("UPDATE audits SET status='running' WHERE id=?",id);
       try{const result=await scanPage(this.env,row.host,this.launch);this.sql.exec("UPDATE audits SET status='complete',report=? WHERE id=?",JSON.stringify(result),id);}catch{this.sql.exec("UPDATE audits SET status='failed' WHERE id=?",id);}
       return show(this.one('SELECT * FROM audits WHERE id=?',id),this.env,user);
     }
