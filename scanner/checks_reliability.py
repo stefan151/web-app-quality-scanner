@@ -1,10 +1,50 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit, urlunsplit
 
 from playwright.sync_api import Error, Page, Request, Response
 
-from .models import Finding, Severity, finding, safe_message, safe_url
+from .models import AuditReport, Finding, Severity, finding, safe_message, safe_url
+
+
+def exact_link(url: str) -> str | None:
+    """Only compare observed, query-free HTTP links; never infer status from a normalized variant."""
+    try:
+        p = urlsplit(url)
+        if p.scheme not in {"http", "https"} or not p.netloc or p.query or p.username or p.password:
+            return None
+        return urlunsplit((p.scheme, p.netloc, p.path or "/", "", ""))
+    except ValueError:
+        return None
+
+
+def correlate_links(report: AuditReport, references: dict[str, set[str]]) -> None:
+    """Use responses already collected during the crawl, without probing additional links."""
+    failures = {
+        p.url: p.status
+        for p in report.pages
+        if p.status in {404, 410} or (p.status is not None and p.status >= 500 and p.skipped_reason == "HTTP error")
+        if p.final_url == p.url
+    }
+    for page in report.pages:
+        broken = [
+            {"destination": dest, "status": failures[dest]}
+            for dest in sorted(references.get(page.url, set()))
+            if dest in failures
+        ]
+        if broken:
+            page.findings.append(
+                finding(
+                    "Reliability",
+                    Severity.HIGH,
+                    "Links to pages returning HTTP errors",
+                    page.url,
+                    "Links on this page point to destinations that returned HTTP errors during the same crawl.",
+                    "Repair the destination or update the links, then rerun the audit.",
+                    {"links": broken[:30], "total": len(broken)},
+                )
+            )
 
 
 @dataclass

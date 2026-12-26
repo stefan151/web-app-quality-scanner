@@ -16,7 +16,7 @@ class Severity(StrEnum):
     INFO = "INFO"
 
 
-CATEGORIES = ("Reliability", "Performance", "UI/UX", "Accessibility", "SEO", "Security")
+CATEGORIES = ("Reliability", "Performance", "UI/UX", "Accessibility", "SEO", "Security", "Privacy")
 
 
 def safe_url(url: str) -> str:
@@ -77,6 +77,8 @@ class PageResult:
     findings: list[Finding] = field(default_factory=list)
     screenshots: list[str] = field(default_factory=list)
     checked_categories: list[str] = field(default_factory=list)
+    limited_categories: list[str] = field(default_factory=list)
+    checks: dict[str, Any] = field(default_factory=dict)
     skipped_reason: str | None = None
 
 
@@ -93,6 +95,9 @@ class AuditReport:
     verification_requests: int = 0
     verification_stopped: bool = False
     crawl_stopped: bool = False
+    browser: str = "chromium"
+    comparison: dict[str, Any] = field(default_factory=dict)
+    external_measurements: dict[str, Any] = field(default_factory=dict)
 
     @property
     def findings(self) -> list[Finding]:

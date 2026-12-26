@@ -14,8 +14,11 @@ OBSERVER_SCRIPT = """() => {
 
 def check_performance(page: Page, url: str, log: NetworkLog) -> tuple[dict[str, float | None], list[Finding]]:
     data = page.evaluate("""() => {const n=performance.getEntriesByType('navigation')[0];
+      const resources=performance.getEntriesByType('resource');
       return {metrics:{ttfb_ms:n ? n.responseStart-n.requestStart:null,dcl_ms:n?.domContentLoadedEventEnd || null,
-        load_ms:n?.loadEventEnd || null, ...(window.__qaVitals || {lcp_ms:null,cls:null})},
+        load_ms:n?.loadEventEnd || null, fcp_ms:performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? null,
+        observed_resource_count:resources.length, observed_encoded_resource_bytes:resources.reduce((sum,r)=>sum+r.encodedBodySize,0),
+        ...(window.__qaVitals || {lcp_ms:null,cls:null})},
         resources:performance.getEntriesByType('resource').map(r=>({url:r.name,size:r.encodedBodySize}))};}""")
     metrics = {k: round(v, 3) if isinstance(v, (int, float)) else None for k, v in data["metrics"].items()}
     result: list[Finding] = []
@@ -23,7 +26,14 @@ def check_performance(page: Page, url: str, log: NetworkLog) -> tuple[dict[str, 
     def add(title: str, severity: Severity, desc: str, recommendation: str, evidence: dict) -> None:
         result.append(finding("Performance", severity, title, url, desc, recommendation, evidence))
 
-    for metric, limit in (("ttfb_ms", 800), ("dcl_ms", 2500), ("load_ms", 4000), ("lcp_ms", 2500), ("cls", 0.1)):
+    for metric, limit in (
+        ("ttfb_ms", 800),
+        ("dcl_ms", 2500),
+        ("load_ms", 4000),
+        ("fcp_ms", 1800),
+        ("lcp_ms", 2500),
+        ("cls", 0.1),
+    ):
         value = metrics.get(metric)
         if value is not None and value > limit:
             add(
@@ -41,7 +51,7 @@ def check_performance(page: Page, url: str, log: NetworkLog) -> tuple[dict[str, 
         resource, headers = item["url"], item["headers"]
         if (
             resource in seen
-            or item["status"] >= 400
+            or not 200 <= item["status"] < 300
             or item["type"] not in {"script", "stylesheet", "image", "font", "media"}
         ):
             continue
@@ -64,7 +74,7 @@ def check_performance(page: Page, url: str, log: NetworkLog) -> tuple[dict[str, 
                 "Set an appropriate cache policy for versioned static assets.",
                 {"resource": resource, "cache-control": "absent"},
             )
-        if item["type"] in {"script", "stylesheet"} and not headers.get("content-encoding"):
+        if item["type"] in {"script", "stylesheet"} and size >= 1024 and not headers.get("content-encoding"):
             add(
                 "Missing text asset compression",
                 Severity.LOW,

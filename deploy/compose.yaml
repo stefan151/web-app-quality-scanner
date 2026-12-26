@@ -1,0 +1,27 @@
+services:
+  web:
+    build:
+      context: ..
+      target: web
+    env_file: .env
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128
+  worker:
+    # Never start this profile without a separately verified egress restriction and browser sandbox.
+    profiles: [isolated-worker]
+    build:
+      context: ..
+      target: worker
+    env_file: .env
+    restart: unless-stopped
+    mem_limit: 4g
+    pids_limit: 256
+    shm_size: 512m
+    cap_drop: [ALL]

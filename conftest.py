@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright
 
+from scanner.comparison import compare_report
 from scanner.crawler import Crawler, ScanConfig, validate_target
+from scanner.lighthouse_adapter import import_lighthouse
 from scanner.reporter import write_reports
 from scanner.zap_adapter import ingest_zap
 
@@ -17,6 +19,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     g.addoption("--delay-ms", type=int, default=300, help="Polite delay between pages (minimum 300)")
     g.addoption("--report-dir", default="reports", help="Output folder (one per concurrent run)")
     g.addoption("--zap-json", help="Existing authorized ZAP baseline/passive JSON file")
+    g.addoption("--lighthouse-json", help="Independent Lighthouse JSON report for the same origin")
+    g.addoption("--previous-json", help="Prior matching audit JSON for regression comparison")
+    g.addoption("--browser-engine", choices=("chromium", "firefox", "webkit"), default="chromium")
+    g.addoption("--no-axe", action="store_true", help="Disable optional local axe accessibility engine")
     g.addoption(
         "--api-endpoint",
         action="append",
@@ -50,6 +56,7 @@ def scan_config(config: pytest.Config) -> ScanConfig:
         allow_local=config.getoption("--allow-local"),
         scan_mode=config.getoption("--scan-mode"),
         confirm_authorized=config.getoption("--confirm-authorized"),
+        axe=not config.getoption("--no-axe"),
     )
 
 
@@ -66,9 +73,9 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(scope="session")
-def scanner_browser():
+def scanner_browser(pytestconfig):
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
+        browser = getattr(playwright, pytestconfig.getoption("--browser-engine")).launch(headless=True)
         try:
             yield browser
         finally:
@@ -86,6 +93,10 @@ def audit_session(pytestconfig: pytest.Config, scanner_browser):
     zap = pytestconfig.getoption("--zap-json")
     if zap:
         report.imported_findings.extend(ingest_zap(Path(zap), report))
+    if lighthouse := pytestconfig.getoption("--lighthouse-json"):
+        report.external_measurements = import_lighthouse(Path(lighthouse), report)
+    if previous := pytestconfig.getoption("--previous-json"):
+        report.comparison = compare_report(report, Path(previous))
     pytestconfig._qa_report = (report, config.report_dir)
     return crawler
 

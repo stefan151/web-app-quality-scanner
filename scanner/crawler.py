@@ -14,13 +14,16 @@ from playwright.sync_api import APIRequestContext, Browser, Error, Page, Route
 
 from .checks_a11y_seo import check_a11y_seo
 from .checks_active import ACTIVE_REQUEST_CAP, run_active_verification
+from .checks_axe import merge_axe, run_axe
 from .checks_performance import OBSERVER_SCRIPT, check_performance
-from .checks_reliability import NetworkLog
+from .checks_privacy import check_external_dependencies
+from .checks_quality import check_quality
+from .checks_reliability import NetworkLog, correlate_links, exact_link
 from .checks_security import check_security
 from .checks_ui_ux import VIEWPORTS, check_ui
 from .models import CATEGORIES, AuditReport, PageResult, Severity, finding, safe_url
 
-USER_AGENT = "LexBench-QA-Audit/1.1"
+USER_AGENT = "LexBench-QA-Audit/1.2"
 MAX_REQUESTS_PER_PAGE = 100
 MAX_REDIRECTS = 5
 MAX_METADATA_BYTES = 1_000_000
@@ -99,6 +102,7 @@ class ScanConfig:
     allow_local: bool = False
     scan_mode: str = "passive"
     confirm_authorized: bool = False
+    axe: bool = False
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_pages <= 50 or not 300 <= self.delay_ms <= 60_000:
@@ -279,10 +283,12 @@ class ReadOnlyRouter:
         self.document: dict = {}
         self.expected_document: str | None = None
         self.block_reasons: dict[str, int] = {}
+        self.blocked_resource_types: set[str] = set()
 
     def abort(self, route: Route, reason: str) -> None:
         self.log.blocked.add(safe_url(route.request.url))
         self.block_reasons[reason] = self.block_reasons.get(reason, 0) + 1
+        self.blocked_resource_types.add(route.request.resource_type)
         route.abort("blockedbyclient")
 
     def __call__(self, route: Route) -> None:
@@ -366,6 +372,7 @@ class Crawler:
         self.browser = browser
         self.report = AuditReport(
             safe_url(self.target),
+            browser=browser.browser_type.name,
             limits={
                 "max_pages": config.max_pages,
                 "delay_ms": config.delay_ms,
@@ -384,7 +391,7 @@ class Crawler:
             page.screenshot(path=str(path), timeout=2000, animations="disabled")
             self.screenshot_count += 1
             result.screenshots.append(f"assets/{path.name}")
-        except Error:
+        except (Error, OSError):
             self.report.warnings.append(f"Screenshot unavailable: {result.url}")
 
     def navigate(self, page: Page, router: ReadOnlyRouter, result: PageResult, url: str) -> bool:
@@ -502,11 +509,16 @@ class Crawler:
                 pass
             page.wait_for_timeout(350)
             result.title = page.title()[:200]
-            result.checked_categories.extend(CATEGORIES)
             result.metrics, perf = check_performance(page, url, log)
             result.findings.extend(perf)
             result.findings.extend(check_a11y_seo(page, url))
             result.findings.extend(check_security(page, url, router.document.get("headers", {}), log))
+            result.findings.extend(check_quality(page, url, router.document.get("headers", {})))
+            if self.config.axe:
+                axe_findings, result.checks["axe"] = run_axe(page, url)
+                result.findings = merge_axe(result.findings, axe_findings)
+                if result.checks["axe"]["status"] != "completed":
+                    result.limited_categories.append("Accessibility")
             if urlsplit(url).scheme == "http":
                 result.findings.append(
                     finding(
@@ -532,7 +544,11 @@ class Crawler:
                         for issue in issues:
                             issue.evidence["screenshot"] = result.screenshots[-1]
             result.findings.extend(log.findings(url))
+            result.findings.extend(check_external_dependencies(url, log.blocked))
+            # A blocked network view is not sufficient to certify privacy or consent behavior.
+            result.limited_categories.append("Privacy")
             links = page.locator("a[href]").evaluate_all("els => els.slice(0,500).map(a => a.href)")
+            result.checked_categories.extend(CATEGORIES)
         except Error as exc:
             result.skipped_reason = "Partial audit: browser evaluation failed"
             result.findings.append(
@@ -547,6 +563,14 @@ class Crawler:
                 )
             )
         finally:
+            if router.blocked_resource_types & {"script", "xhr", "fetch", "document"}:
+                result.limited_categories[:] = sorted(set(result.limited_categories).union(CATEGORIES))
+            elif router.blocked_resource_types & {"stylesheet", "image", "font", "media"}:
+                result.limited_categories[:] = sorted(
+                    set(result.limited_categories).union(
+                        {"Reliability", "Performance", "UI/UX", "Accessibility", "Privacy"}
+                    )
+                )
             if router.block_reasons:
                 result.findings.append(
                     finding(
@@ -576,6 +600,7 @@ class Crawler:
         queue = deque([self.target, *sitemap_links])
         seen: set[str] = set()
         titles: dict[str, str] = {}
+        references: dict[str, set[str]] = {}
         while queue and len(self.report.pages) < self.config.max_pages:
             url = canonical(queue.popleft(), self.target)
             if not url or dedup_key(url) in seen:
@@ -584,8 +609,15 @@ class Crawler:
             if not self.scope.permits(url):
                 self.report.warnings.append(f"Skipped by robots/action policy: {safe_url(url)}")
                 continue
-            result, links = self.scan_page(url)
+            try:
+                result, links = self.scan_page(url)
+            except Error:
+                self.report.pages.append(PageResult(safe_url(url), skipped_reason="Browser became unavailable"))
+                self.report.warnings.append("Browser became unavailable; remaining routes were not attempted.")
+                self.report.crawl_stopped = True
+                break
             self.report.pages.append(result)
+            references[result.url] = {dest for link in links if (dest := exact_link(link)) and self.scope.permits(dest)}
             if result.title and not result.skipped_reason:
                 key = result.title.casefold()
                 if key in titles:
@@ -602,8 +634,12 @@ class Crawler:
                     )
                 titles.setdefault(key, result.url)
             queue.extend(u for link in links if (u := canonical(link, self.target)) and dedup_key(u) not in seen)
-            if result.status == 429:
-                self.report.warnings.append("Rate limit detected (HTTP 429); stopping remaining crawl routes.")
+            if result.status == 429 or (
+                result.status == 503 and result.skipped_reason == "Possible bot protection/rate limit"
+            ):
+                self.report.warnings.append(
+                    f"HTTP {result.status} rate limit or challenge detected; stopping remaining crawl routes."
+                )
                 self.report.crawl_stopped = True
                 break
             delay = max(self.config.delay_ms / 1000, self.scope.robots.delay if self.scope.robots else 0)
@@ -612,6 +648,7 @@ class Crawler:
                 self.report.crawl_stopped = True
                 break
             time.sleep(delay)
+        correlate_links(self.report, references)
         self.report.scan_mode = self.config.scan_mode
         if self.config.scan_mode == "active":
             self.report.limits["active_request_cap"] = ACTIVE_REQUEST_CAP

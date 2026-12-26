@@ -27,11 +27,45 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -e '.[dev]'
       - name: Check source
-        run: python -m ruff check scanner tests conftest.py
+        run: |
+          python -m ruff check scanner portal tests conftest.py manage.py
+          python -m ruff format --check scanner portal tests conftest.py manage.py
       - name: Install Chromium
         run: python -m playwright install --with-deps chromium
       - name: Run offline tests
         run: python -m pytest tests/test_local_fixture.py -q
+
+  browser-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      matrix:
+        browser: ['firefox', 'webkit']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[dev]'
+      - run: python -m playwright install --with-deps ${{ matrix.browser }}
+      - run: python -m pytest tests/test_local_fixture.py -q --browser-engine=${{ matrix.browser }} -k 'dom_quality_defects or axe_engine_local'
+
+  portal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[portal,dev]'
+      - run: python manage.py check
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py test portal
 
   dependencies:
     runs-on: ubuntu-latest
@@ -45,6 +79,6 @@ jobs:
           python-version: '3.12'
       - name: Check dependency advisories
         run: |
-          python -m pip install -e . pip-audit
+          python -m pip install -e '.[portal,accessibility]' pip-audit
           python -m pip_audit --skip-editable
 

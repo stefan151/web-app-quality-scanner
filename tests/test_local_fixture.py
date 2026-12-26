@@ -6,11 +6,13 @@ from threading import Thread
 
 import pytest
 
-from scanner.checks_reliability import NetworkLog
+from scanner.checks_quality import check_quality
+from scanner.checks_reliability import NetworkLog, correlate_links, exact_link
 from scanner.checks_security import check_security
+from scanner.checks_ui_ux import check_ui
 from scanner.crawler import Crawler, RobotsPolicy, ScanConfig, canonical, validate_target
-from scanner.models import safe_message
-from scanner.reporter import write_reports
+from scanner.models import AuditReport, PageResult, safe_message
+from scanner.reporter import summary, write_reports
 from scanner.zap_adapter import ingest_zap
 
 
@@ -145,6 +147,7 @@ def test_local_fixture(scanner_browser, local_site, tmp_path: Path):
         "Page not audited",
         "Route blocked or rate-limited",
         "Page served over HTTP",
+        "Links to pages returning HTTP errors",
     }
     assert expected <= titles, f"Missing expected findings: {expected - titles}"
     assert not any(
@@ -158,6 +161,10 @@ def test_local_fixture(scanner_browser, local_site, tmp_path: Path):
     assert len(report.pages) <= 10
     assert 1 <= sum(len(p.screenshots) for p in report.pages) <= 5
     assert report.pages[0].metrics["ttfb_ms"] is not None
+    assert report.pages[0].metrics["observed_resource_count"] > 0
+    assert "Accessibility" in report.pages[0].limited_categories
+    linked = next(f for f in report.pages[0].findings if f.title == "Links to pages returning HTTP errors")
+    assert {"destination": base + "/missing-page", "status": 404} in linked.evidence["links"]
     zap = tmp_path / "zap.json"
     zap.write_text(
         json.dumps(
@@ -189,6 +196,19 @@ def test_local_fixture(scanner_browser, local_site, tmp_path: Path):
     assert payload["summary"]["findings_total"] == len(report.findings)
     assert "data:image/png;base64," in html and "manual penetration test" in html
     assert "private-value" not in html and "private-value" not in json_path.read_text(encoding="utf-8")
+    dashboard = scanner_browser.new_page()
+    try:
+        errors = []
+        dashboard.on("pageerror", lambda error: errors.append(str(error)))
+        dashboard.goto(html_path.as_uri())
+        dashboard.locator('button[data-filter="HIGH"]').click()
+        assert dashboard.locator("article[data-severity]:visible").count() == payload["summary"]["severity"]["HIGH"]
+        assert dashboard.locator('article[data-severity="MEDIUM"]:visible').count() == 0
+        dashboard.locator('button[data-filter="ALL"]').click()
+        assert dashboard.locator("article[data-severity]:visible").count() == len(report.findings)
+        assert not errors
+    finally:
+        dashboard.close()
     print(
         f"Offline audit: {len(report.pages)} pages, {len(report.findings)} findings, {sum(len(p.screenshots) for p in report.pages)} screenshots. Reports: {tmp_path}"
     )
@@ -322,3 +342,125 @@ def test_https_only_security_indicators():
         "Cookie flags require review",
     } <= titles
     assert "Secure" in next(f.evidence["review"] for f in findings if f.title == "Cookie flags require review")
+
+
+def test_dom_quality_defects_and_valid_markup(scanner_browser):
+    page = scanner_browser.new_page(viewport={"width": 390, "height": 844})
+    try:
+        page.set_content("""<!doctype html><html lang="en"><head><title>Defects</title>
+        <link rel="canonical" href="/a"><link rel="canonical" href="/b">
+        <meta name="robots" content="noindex, follow"><script type="application/ld+json">{bad}</script></head>
+        <body><button id="empty" style="width:48px;height:48px"></button>
+        <a id="missing" href="#missing-section" tabindex="3">Missing section</a>
+        <button id="clip" style="width:45px;overflow:hidden;white-space:nowrap">Long checkout label</button>
+        <p id="contrast" style="color:#aaa;background:#fff">Low contrast text</p></body></html>""")
+        issues = check_quality(page, "https://example.invalid/", {})
+        expected = {
+            "Interactive elements without a recognized name",
+            "Positive tabindex values",
+            "Missing in-page link destinations",
+            "Invalid JSON-LD syntax",
+            "Potential low text contrast",
+            "Missing viewport metadata",
+            "Multiple canonical declarations",
+            "Indexing restricted by page directive",
+        }
+        assert expected <= {f.title for f in issues}
+        contrast = next(f for f in issues if f.title == "Potential low text contrast")
+        assert contrast.evidence["elements"][0]["ratio"] < 4.5
+        assert next(f for f in issues if f.title == "Indexing restricted by page directive").severity == "INFO"
+        assert any(
+            f.title == "Potentially clipped interactive labels"
+            for f in check_ui(page, "https://example.invalid/", "mobile")
+        )
+        page.set_content("""<!doctype html><html lang="en"><head><title>Valid</title><meta name="viewport" content="width=device-width">
+        <link rel="canonical" href="https://example.invalid/"><script type="application/ld+json">{"@type":"WebPage"}</script></head>
+        <body><button aria-label="Open menu" style="width:48px;height:48px"></button>
+        <button disabled style="width:48px;height:48px"></button><a href="#section">Section</a><a href="#top">Top</a>
+        <div id="section"></div><a href="#legacy">Legacy</a><a name="legacy"></a>
+        <button aria-labelledby="label"></button><span id="label">Save</span>
+        <p style="color:#000;background:#fff">Readable text</p>
+        <p style="color:#aaa;background:linear-gradient(white,black)">Complex background</p></body></html>""")
+        assert not check_quality(page, "https://example.invalid/", {})
+        assert not any(
+            f.title == "Potentially clipped interactive labels"
+            for f in check_ui(page, "https://example.invalid/", "mobile")
+        )
+        assert any(
+            f.title == "Indexing restricted by page directive"
+            for f in check_quality(page, "https://example.invalid/", {"x-robots-tag": "noindex"})
+        )
+    finally:
+        page.close()
+
+
+def test_link_evidence_and_partial_coverage():
+    base = "https://example.invalid/"
+    source = PageResult(base, status=200, final_url=base, skipped_reason="Partial audit")
+    broken = PageResult(base + "missing", status=404, final_url=base + "missing", skipped_reason="HTTP error")
+    redirected = PageResult(base + "redirect", status=404, final_url=base + "missing", skipped_reason="HTTP error")
+    report = AuditReport(base, pages=[source, broken, redirected])
+    assert exact_link(base + "missing?x=1") is None
+    assert exact_link(base + "missing#section") == base + "missing"
+    correlate_links(report, {base: {base + "missing", base + "missing/", base + "redirect"}})
+    assert source.findings[0].evidence["links"] == [{"destination": base + "missing", "status": 404}]
+    assert summary(report)["categories"]["Accessibility"]["not_checked"] == 3
+    restricted = PageResult(
+        base + "restricted", status=200, checked_categories=["Accessibility"], limited_categories=["Accessibility"]
+    )
+    report.pages.append(restricted)
+    stats = summary(report)["categories"]["Accessibility"]
+    assert stats["pass"] == 0 and stats["limited"] == 1
+
+
+def test_axe_engine_local(scanner_browser):
+    from scanner.checks_axe import run_axe
+
+    pytest.importorskip("axe_playwright_python")
+    page = scanner_browser.new_page()
+    try:
+        page.set_content(
+            '<html lang="en"><head><title>Fixture</title></head><body><main><button></button><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs="></main></body></html>'
+        )
+        issues, coverage = run_axe(page, "https://example.invalid/")
+        assert coverage["status"] == "completed"
+        assert coverage["version"]
+        assert {"button-name", "image-alt"} <= {f.evidence["rule"] for f in issues}
+        assert all("html" not in f.evidence for f in issues)
+    finally:
+        page.close()
+
+
+def test_report_import_and_regression(tmp_path):
+    from scanner.comparison import compare_report
+    from scanner.lighthouse_adapter import import_lighthouse
+    from scanner.models import Severity, finding
+
+    base = "https://example.invalid/"
+    p = PageResult(base, checked_categories=["Reliability"])
+    p.findings.append(finding("Reliability", Severity.HIGH, "Old issue", base, "Description", "Recommendation", {}))
+    old = AuditReport(base, pages=[p])
+    baseline, _ = write_reports(old, tmp_path)
+    new_page = PageResult(base, checked_categories=["Reliability"])
+    new_page.findings.append(
+        finding("Reliability", Severity.LOW, "New issue", base, "Description", "Recommendation", {})
+    )
+    new = AuditReport(base, pages=[new_page])
+    change = compare_report(new, baseline)
+    assert change["new_count"] == change["no_longer_observed_count"] == 1
+    new_page.limited_categories.append("Reliability")
+    assert compare_report(new, baseline)["no_longer_observed_count"] == 0
+    artifact = tmp_path / "lighthouse.json"
+    artifact.write_text(
+        json.dumps(
+            {
+                "finalUrl": base,
+                "lighthouseVersion": "fixture",
+                "categories": {"seo": {"score": 0.9}},
+                "audits": {"total-blocking-time": {"numericValue": 25}},
+            }
+        )
+    )
+    assert import_lighthouse(artifact, new)["scores"] == {"seo": 90}
+    artifact.write_text(json.dumps({"finalUrl": "https://outside.invalid/"}))
+    assert import_lighthouse(artifact, new) == {}

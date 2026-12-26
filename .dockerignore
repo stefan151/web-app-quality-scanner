@@ -1,0 +1,15 @@
+**/__pycache__
+*.pyc
+*.sqlite*
+.git
+.env*
+.venv
+venv
+.pytest_cache
+.ruff_cache
+reports
+artifacts
+*.log
+*.pem
+*.key
+storage_state*.json
