@@ -8,7 +8,7 @@ test('passwords use salted hashing',async()=>{const a=await passwordHash('fixtur
 test('signup and login, authorization-only request, isolation and no DNS gate',async()=>{
   const db=new DatabaseSync(':memory:');
   const sql={exec(q,...args){const rows=db.prepare(q).all(...args);return {toArray:()=>rows};}};
-  const store=new AuditStore({storage:{sql}},{APPROVED_HOSTS:'lexbench.net'},async()=>{throw Error('simulated browser failure')});
+  const store=new AuditStore({storage:{sql}},{APPROVED_HOSTS:'lexbench.net,www.lexbench.net'},async()=>{throw Error('simulated browser failure')});
   const env={AUDITS:{idFromName:x=>x,get:()=>store}};
   const base='https://audit.lexbench.net';
   const call=(path,form,cookie,origin=base)=>handler.fetch(new Request(base+path,{method:form?'POST':'GET',headers:{...(form?{'content-type':'application/x-www-form-urlencoded',origin}:{}),...(cookie?{cookie}:{}),'cf-connecting-ip':'192.0.2.1'},...(form?{body:new URLSearchParams(form)}:{})}),env);
@@ -25,5 +25,9 @@ test('signup and login, authorization-only request, isolation and no DNS gate',a
   assert.equal((await call('/forget',{},cookie)).status,303);
   assert.equal((await call('/request',{host:'example.com',authorized:'yes'},cookie)).status,303);
   r=await call('/scan',{},cookie);assert.match(await r.text(),/not available/);assert.equal(db.prepare('SELECT scans FROM counters').get().scans,0);
+  await call('/forget',{},cookie);await call('/request',{host:'lexbench.net',authorized:'yes'},cookie);await call('/scan',{},cookie);
+  assert.equal(db.prepare('SELECT scans FROM counters').get().scans,1);
+  await call('/forget',{},cookie);await call('/request',{host:'www.lexbench.net',authorized:'yes'},cookie);
+  r=await call('/scan',{},cookie);assert.match(await r.text(),/used your free audit today/);assert.equal(db.prepare('SELECT scans FROM counters').get().scans,1);
   db.close();
 });
