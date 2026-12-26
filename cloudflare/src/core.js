@@ -1,5 +1,5 @@
 export const DAY=86400000;
-export const SCAN_LIMIT=5;
+export const SCAN_LIMIT=10;
 export const HOUR=3600000;
 export function normalizeHost(value){
   const host=String(value||'').trim().toLowerCase().replace(/^https:\/\//,'').replace(/\/$/,'');
