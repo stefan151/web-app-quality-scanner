@@ -66,7 +66,7 @@ export class AuditStore {
       if(row)return show(row,this.env,'Delete your current audit before creating another.',true);
       const unavailable=this.availability(day,now,actors);if(unavailable)return home(unavailable,true);
       let host;try{const f=await loadForm(req);if(f.get('authorized')!=='yes')throw Error('Confirm that you are authorized to test this website.');host=normalizeHost(f.get('host'));}catch(err){return home(err.message,true);}
-      if(!approved(host,this.env.APPROVED_HOSTS))return home('Automated scanning is not available for this hostname yet. Contact LexBench for a personal audit.',true);
+      if(!approved(host,this.env.APPROVED_HOSTS))return home('This website is not approved for the free scanner. You can request a full audit below.',true);
       this.sql.exec('INSERT OR IGNORE INTO counters(day) VALUES (?)',day);const count=this.one('SELECT created FROM counters WHERE day=?',day);if(count.created>=100)return home('Daily request capacity reached. Try again tomorrow.',true);
       const fresh=raw||token(),key=id||await digest('guest-v2:'+fresh);
       if(this.one('SELECT id FROM audits WHERE id=?',key))return show(this.one('SELECT * FROM audits WHERE id=?',key),this.env,'An audit already exists.');
