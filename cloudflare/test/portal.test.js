@@ -32,7 +32,7 @@ test('direct scan, reports, guest limits, retry and global cap',async()=>{
   assert.match(landing,/https:\/\/lexbench\.net\/contact\/\?topic=website-audit#enquiry-form/);
   assert.match(landing,/property="og:image" content="https:\/\/lexbench\.net\/lexbench-social-v1\.png"/);
   assert.match(landing,/rel="icon" href="https:\/\/lexbench\.net\/mark\.svg"/);
-  assert.match(r.headers.get('content-security-policy'),/img-src https:\/\/lexbench\.net\/mark\.svg;/);
+  assert.match(r.headers.get('content-security-policy'),/img-src https:\/\/lexbench\.net\/mark\.svg data:;/);
 
   assert.match(await (await call('/audit-client.js')).text(),/await fetch\(form.action/);
   assert.equal((await call('/signup')).status,303);assert.equal((await call('/request',{host:'lexbench.net',authorized:'yes'},null,'192.0.2.1','https://example.org')).status,403);
@@ -45,7 +45,8 @@ test('direct scan, reports, guest limits, retry and global cap',async()=>{
   assert.match(await (await request('192.0.2.1')).text(),/free audit is used/);
   assert.match(await (await request('192.0.2.2')).text(),/cooling down/);
   db.exec('UPDATE counters SET last_scan=0');r=await request('192.0.2.2');assert.match(await r.text(),/Completed/);assert.equal(launches,2);
-  db.exec('UPDATE counters SET last_scan=0');fail=true;r=await request('192.0.2.3');const c=session(r);assert.match(await r.text(),/allowance was not used/);assert.equal(launches,3);
+  db.exec('UPDATE counters SET last_scan=0');fail=true;r=await request('192.0.2.3');const c=session(r);const failureHtml=await r.text();assert.match(failureHtml,/allowance was not used/);assert.match(failureHtml,/Scan diagnostics/);assert.match(failureHtml,/Browser startup/);assert.doesNotMatch(failureHtml,/fixture browser failure/);assert.equal(launches,3);
+  const restored=await (await call('/',null,c,'192.0.2.3')).text();assert.match(restored,/SCAN_FAILED/);assert.match(restored,/Browser startup/);assert.equal((await call('/report',null,c,'192.0.2.3')).status,404);
   db.exec('UPDATE counters SET last_scan=0');fail=false;r=await call('/scan',{},c,'192.0.2.3');assert.match(await r.text(),/Completed/);assert.equal(launches,4);
   db.exec('UPDATE counters SET scans=10,last_scan=0');const exhausted=await (await call('/',null,null,'192.0.2.5')).text();assert.match(exhausted,/Daily limit has been reached/);assert.doesNotMatch(exhausted,/action="\/request"/);assert.match(await (await request('192.0.2.5')).text(),/Daily limit has been reached/);assert.equal(launches,4);db.close();
 });

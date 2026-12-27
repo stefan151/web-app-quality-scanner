@@ -42,9 +42,15 @@ export class AuditStore {
     const blocked=this.availability(day,now,actors);if(blocked)return show(row,this.env,blocked,true);
     this.sql.exec('INSERT OR IGNORE INTO counters(day) VALUES (?)',day);
     this.sql.exec('UPDATE counters SET scans=scans+1,last_scan=? WHERE day=?',now,day);
-    this.sql.exec("UPDATE audits SET status='running',created=? WHERE id=?",now,id);
+    this.sql.exec("UPDATE audits SET status='running',created=?,report=NULL WHERE id=?",now,id);
     let error='';
-    try{const result=await scanPage(this.env,row.host,this.launch);for(const actor of actors)this.sql.exec('INSERT OR IGNORE INTO guest_usage VALUES (?,?)',day,actor);this.sql.exec("UPDATE audits SET status='complete',report=? WHERE id=?",JSON.stringify(result),id);}catch(err){this.sql.exec("UPDATE audits SET status='failed' WHERE id=?",id);error=/429|limit|capacity|quota/i.test(String(err?.message||''))?'Cloudflare browser capacity is temporarily unavailable. Try again later.':'The browser could not complete this audit. Please try again later. Your personal daily allowance was not used.';}
+    try{const result=await scanPage(this.env,row.host,this.launch);for(const actor of actors)this.sql.exec('INSERT OR IGNORE INTO guest_usage VALUES (?,?)',day,actor);this.sql.exec("UPDATE audits SET status='complete',report=? WHERE id=?",JSON.stringify(result),id);}catch(err){
+      const code=['BROWSER_CAPACITY','TIME_LIMIT','SCAN_FAILED'].includes(err?.auditCode)?err.auditCode:'SCAN_FAILED';
+      error=code==='BROWSER_CAPACITY'?'Cloudflare browser capacity is temporarily unavailable. Try again later.':code==='TIME_LIMIT'?'The audit exceeded its time budget. Please try again later. Your personal daily allowance was not used.':'The browser could not complete this audit. Please try again later. Your personal daily allowance was not used.';
+      // Keep a small sanitized failure record in the private row without a schema migration.
+      const failure={failure:true,diagnostics:[...(Array.isArray(err?.auditDiagnostics)?err.auditDiagnostics.slice(0,24):[]),{stage:err?.auditStage||'Report processing',state:'error',detail:`${code}: ${error}`}]};
+      this.sql.exec("UPDATE audits SET status='failed',report=? WHERE id=?",JSON.stringify(failure),id);
+    }
     return show(this.one('SELECT * FROM audits WHERE id=?',id),this.env,error,!!error);
   }
   async fetch(req){
@@ -59,8 +65,8 @@ export class AuditStore {
     const actors=await this.actors(req,day,id);
     let row=id?this.one('SELECT * FROM audits WHERE id=?',id):null;
     if(req.method==='GET'){
-      if(path==='/report'){if(!row?.report)return page('<h1>Report unavailable</h1>',{status:404});return new Response(row.report,{headers:{...headers,'content-type':'application/json; charset=utf-8','content-disposition':'attachment; filename="lexbench-audit.json"'}});}
-      if(path!=='/')return redirect();const result=row?show(row,this.env,row.report?'':this.availability(day,now,actors)):home(this.availability(day,now,actors));return raw?result:withCookie(result,token());
+      if(path==='/report'){if(row?.status!=='complete'||!row.report)return page('<h1>Report unavailable</h1>',{status:404});return new Response(row.report,{headers:{...headers,'content-type':'application/json; charset=utf-8','content-disposition':'attachment; filename="lexbench-audit.json"'}});}
+      if(path!=='/')return redirect();const result=row?show(row,this.env,row.status==='complete'?'':this.availability(day,now,actors)):home(this.availability(day,now,actors));return raw?result:withCookie(result,token());
     }
     if(path==='/request'){
       if(row)return show(row,this.env,'Delete your current audit before creating another.',true);
@@ -84,4 +90,4 @@ export class AuditStore {
     return page('<h1>Not found</h1>',{status:404});
   }
 }
-export default {async fetch(req,env){const u=new URL(req.url);if(u.pathname==='/health'&&req.method==='GET')return new Response('ok',{headers:{'content-type':'text/plain','cache-control':'no-store'}});if(u.pathname==='/audit-client.js'&&req.method==='GET')return new Response(clientScript,{headers:{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'}});if(!['GET','POST'].includes(req.method)||!['/','/signup','/login','/logout','/request','/scan','/forget','/report'].includes(u.pathname))return page('<h1>Not found</h1>',{status:404});if(req.method==='POST'&&req.headers.get('origin')!==u.origin)return page('<h1>Request rejected</h1>',{status:403});if(['/signup','/login','/logout'].includes(u.pathname))return redirect();try{return await env.AUDITS.get(env.AUDITS.idFromName('global-v1')).fetch(req);}catch{return page('<h1>Service temporarily unavailable</h1><p>Please try again later.</p>',{status:503});}}};
+export default {async fetch(req,env){const u=new URL(req.url);if(u.pathname==='/health'&&req.method==='GET')return new Response('ok',{headers:{'content-type':'text/plain','cache-control':'no-store'}});if(u.pathname==='/audit-client.js'&&req.method==='GET')return new Response(clientScript,{headers:{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'}});if(!['GET','POST'].includes(req.method)||!['/','/signup','/login','/logout','/request','/scan','/forget','/report'].includes(u.pathname))return page('<h1>Not found</h1>',{status:404});if(req.method==='POST'&&req.headers.get('origin')!==u.origin)return page('<h1>Request rejected</h1>',{status:403});if(['/signup','/login','/logout'].includes(u.pathname))return redirect();try{return await env.AUDITS.get(env.AUDITS.idFromName('global-v1')).fetch(req);}catch{return page('<h1>Service temporarily unavailable</h1><p role="alert">SERVICE_UNAVAILABLE: The audit service could not process this request. Please try again later.</p>',{status:503});}}};

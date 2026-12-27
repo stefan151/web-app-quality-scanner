@@ -30,8 +30,8 @@ document.addEventListener('submit', async function(event) {
     if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
     current.scrollIntoView({block:'start', behavior:'auto'});
   } catch (_) {
-    if (progress) { progress.hidden = false; progress.hidden = true; let message=form.querySelector('[data-audit-error]'); if(!message){message=document.createElement('p');message.dataset.auditError='yes';message.setAttribute('role','alert');form.append(message);}message.textContent='Connection interrupted. Refresh the page to check whether your audit finished.'; }
-    else { const message=document.createElement('p');message.textContent='Connection interrupted. Refresh to check the result.';form.append(message); }
+    if (progress) { progress.hidden = true; let message=form.querySelector('[data-audit-error]'); if(!message){message=document.createElement('p');message.dataset.auditError='yes';message.className='notice error';message.setAttribute('role','alert');form.append(message);}message.textContent='CLIENT_CONNECTION: Connection interrupted. Refresh the page to check whether your audit finished.'; }
+    else { const message=document.createElement('p');message.className='notice error';message.setAttribute('role','alert');message.textContent='CLIENT_CONNECTION: Connection interrupted. Refresh to check the result.';form.append(message); }
     if (button) { button.disabled = false; button.textContent = scanning ? 'Try again' : 'Try again'; }
     form.setAttribute('aria-busy', 'false'); form.dataset.busy = 'no';
   } finally { if (timer) clearInterval(timer); }

@@ -2,6 +2,8 @@ import {requestAllowed} from './core.js';
 import {buildReport} from './report.js';
 import {inspectExpanded} from './expanded.js';
 import {inspectWebsite} from './website.js';
+import {inspectSiteDepth} from './site-depth.js';
+import {captureMobileEvidence,inspectPublicMetadata} from './site-probe.js';
 
 function safePath(raw){try{const u=new URL(raw);if(!['https:','http:'].includes(u.protocol))return '[non-web resource]';return `${u.hostname}${u.pathname.split('/').map(s=>s.length>64||/^[a-f0-9]{24,}$/i.test(s)?'[redacted]':s).join('/')}`.slice(0,220);}catch{return '[unknown resource]';}}
 
@@ -30,28 +32,55 @@ export function inspectDocument(){
 
 export async function scanPage(env,host,launch){
   const start=Date.now(),target=`https://${host}/`;let browser,ctx,closed=false;
-  const network={blocked:0,failed:0,httpErrors:0,jsErrors:0,consoleErrors:0,requests:0,loadComplete:false,httpEvidence:[],failedEvidence:[],jsEvidence:[],consoleEvidence:[],assetResponses:0,uncachedAssets:0,uncompressedAssets:0,assetCacheEvidence:[],assetCompressionEvidence:[]};
+  let stage='Browser startup';const diagnostics=[];
+  const note=(stage,state,detail)=>{if(diagnostics.length<24)diagnostics.push({stage,state,detail});};
+  const optional=async(label,action)=>{try{return await action();}catch(err){note(label,'unavailable',err?.name==='TimeoutError'?'Timed out within the scan budget.':'Browser observation failed; this check was not counted as passing.');return undefined;}};
+  const network={blocked:0,failed:0,httpErrors:0,jsErrors:0,consoleErrors:0,requests:0,loadComplete:false,httpEvidence:[],failedEvidence:[],jsEvidence:[],consoleEvidence:[],assetResponses:0,uncachedAssets:0,uncompressedAssets:0,eligibleTextAssets:0,assetCacheEvidence:[],assetCompressionEvidence:[]};
   const blockedRequests=new WeakSet();const evidence=(list,item)=>{if(list.length<8&&!list.includes(item))list.push(item);};
   const run=async()=>{
     browser=await launch(env.BROWSER,{guardrails:{allowedDomains:[host]}});if(closed){await browser.close();throw Error('Scan timed out');}
+    stage='Browser safety setup';
     ctx=await browser.newContext({viewport:{width:1366,height:768},serviceWorkers:'block',acceptDownloads:false});
     await ctx.route('**/*',async route=>{const req=route.request();network.requests++;if(network.rateLimited||network.requests>100||Date.now()-start>35000||!requestAllowed(req.url(),req.method(),host)){network.blocked++;blockedRequests.add(req);return route.abort();}return route.continue();});
     if(typeof ctx.routeWebSocket==='function')await ctx.routeWebSocket('**/*',ws=>ws.close());else throw Error('WebSocket blocking unavailable');
     const page=await ctx.newPage();
     page.on('pageerror',err=>{network.jsErrors++;evidence(network.jsEvidence,`${/^(TypeError|ReferenceError|SyntaxError|RangeError|EvalError|URIError)$/.test(err.name)?err.name:'JavaScript exception'} — homepage script`);});
     page.on('console',msg=>{if(msg.type()==='error'){network.consoleErrors++;const loc=msg.location();evidence(network.consoleEvidence,`${safePath(loc?.url||target)}${loc?.lineNumber>=0?':'+(loc.lineNumber+1):''} — console error`);}});
-    page.on('requestfailed',req=>{if(!blockedRequests.has(req)&&requestAllowed(req.url(),req.method(),host)){network.failed++;evidence(network.failedEvidence,`${safePath(req.url())} — ${req.resourceType()}`);}});
-    page.on('response',r=>{if(r.status()===429)network.rateLimited=true;if(r.status()>=400){network.httpErrors++;evidence(network.httpEvidence,`HTTP ${r.status()} - ${safePath(r.url())}`);}});
+    page.on('requestfailed',req=>{if(!network.probing&&!blockedRequests.has(req)&&requestAllowed(req.url(),req.method(),host)){network.failed++;evidence(network.failedEvidence,`${safePath(req.url())} - ${req.resourceType()}`);}});
+    page.on('response',r=>{
+      if(r.status()===429)network.rateLimited=true;
+      if(!network.probing&&r.status()>=400){network.httpErrors++;evidence(network.httpEvidence,`HTTP ${r.status()} - ${safePath(r.url())}`);}
+      // Synchronous header view, no additional website requests or remote RPCs.
+      if(!network.probing&&r.status()>=200&&r.status()<300&&typeof r.request==='function'&&typeof r.headers==='function')try{
+        const type=r.request().resourceType(),h=r.headers();
+        if(['script','stylesheet','image','font'].includes(type)&&h&&network.assetResponses<100){
+          network.assetResponses++;
+          if(!h['cache-control']){network.uncachedAssets++;evidence(network.assetCacheEvidence,safePath(r.url()));}
+          if(['script','stylesheet'].includes(type)&&Number(h['content-length'])>=1024){network.eligibleTextAssets++;if(!h['content-encoding']){network.uncompressedAssets++;evidence(network.assetCompressionEvidence,safePath(r.url()));}}
+        }
+      }catch{if(!network.assetHeaderWarning){network.assetHeaderWarning=true;note('Asset headers','unavailable','Some browser response headers could not be inspected.');}}
+    });
+    stage='Homepage navigation';
     const nav=await page.goto(target,{waitUntil:'domcontentloaded',timeout:20000});if(!nav||!requestAllowed(page.url(),'GET',host))throw Error('Page redirected outside the approved website');
-    if(typeof page.waitForLoadState==='function'){try{await page.waitForLoadState('load',{timeout:3000});network.loadComplete=true;}catch{}}
-    const desktop=await page.evaluate(inspectDocument);let expanded;try{expanded=await page.evaluate(inspectExpanded);}catch{}await page.setViewportSize({width:390,height:844});
+    if(typeof page.waitForLoadState==='function'){try{await page.waitForLoadState('load',{timeout:3000});network.loadComplete=true;}catch{note('Page load','limited','The load event was not observed within the allotted time.');}}
+    stage='Desktop inspection';const desktop=await page.evaluate(inspectDocument);const expanded=await optional('Expanded performance and storefront inspection',()=>page.evaluate(inspectExpanded));
+    stage='Mobile viewport setup';await page.setViewportSize({width:390,height:844});
     if(typeof page.waitForTimeout==='function')await page.waitForTimeout(250);
-    const mobile=await page.evaluate(inspectDocument);let website;try{website=await page.evaluate(inspectWebsite);}catch{}const headers=await nav.allHeaders();
+    stage='Mobile inspection';const mobile=await page.evaluate(inspectDocument);let depth,visual,probe;const website=await optional('Website accessibility and privacy inspection',()=>page.evaluate(inspectWebsite));
+    if(nav.status()>=200&&nav.status()<300&&!network.rateLimited){
+      depth=await optional('Website depth inspection',()=>page.evaluate(inspectSiteDepth));
+      if(Date.now()-start<30000&&depth?.rules){visual=await captureMobileEvidence(page,depth);if(!visual)note('Mobile screenshot','limited','Masked screenshot unavailable or exceeded the capture size or time budget.');}else note('Mobile screenshot','limited','Screenshot skipped because of incomplete data or time budget.');
+      network.renderBlocked=network.blocked;
+      if(!network.rateLimited&&Date.now()-start<29500&&network.requests<94){
+        network.probing=true;try{probe=await optional('Metadata and sampled link verification',()=>page.evaluate(inspectPublicMetadata,{origin:`https://${host}`,budgetMs:Math.min(5500,33500-(Date.now()-start))}));}finally{network.probing=false;}
+      }else note('Metadata and sampled link verification','limited','Skipped due to the request/time budget or website rate limit.');
+    }else note('Extended website inspection','limited','Homepage did not return a successful response or a rate limit was observed.');
+    stage='Response header inspection';const headers=await nav.allHeaders();
     // Only flag presence/configuration, never retain cookie values or raw headers.
     let cookieHeaders=null;
-    try{if(typeof nav.headerValues==='function')cookieHeaders=await nav.headerValues('set-cookie');}catch{}
+    if(typeof nav.headerValues==='function')cookieHeaders=await optional('Cookie attribute inspection',()=>nav.headerValues('set-cookie'));
     const cookies=Array.isArray(cookieHeaders)?cookieHeaders.slice(0,100).map(v=>({secure:/;\s*secure(?:\s*;|\s*$)/i.test(v),httpOnly:/;\s*httponly(?:\s*;|\s*$)/i.test(v),sameSite:/;\s*samesite\s*=\s*(?:strict|lax|none)(?:\s*;|\s*$)/i.test(v),sameSiteNone:/;\s*samesite\s*=\s*none(?:\s*;|\s*$)/i.test(v)})):null;
-    return buildReport({host,status:nav.status(),desktop,mobile,headers,network,expanded,cookies,website});
+    stage='Report generation';return buildReport({host,status:nav.status(),desktop,mobile,headers,network,expanded,cookies,website,depth,visual,probe,diagnostics});
   };
-  let timer;try{return await Promise.race([run(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Scan time limit exceeded')),40000);})]);}finally{closed=true;clearTimeout(timer);if(browser){try{await browser.close();}catch{}}}
+  let timer;try{return await Promise.race([run(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Scan time limit exceeded')),40000);})]);}catch(err){const failure=err instanceof Error?err:Error('Browser operation failed');failure.auditStage=stage;failure.auditCode=/quota|capacity|429/i.test(failure.message)?'BROWSER_CAPACITY':/timed?\s*out|time\s*limit|timeout/i.test(failure.message)?'TIME_LIMIT':'SCAN_FAILED';failure.auditDiagnostics=diagnostics.slice(0,24);throw failure;}finally{closed=true;clearTimeout(timer);if(browser){try{await browser.close();}catch{}}}
 }
