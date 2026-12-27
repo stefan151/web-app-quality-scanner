@@ -2,6 +2,7 @@
 import asyncio
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -17,6 +18,12 @@ def node(source):
 
 
 def test_shopify_and_security_read_only():
+    # Independent thread avoids conflicting with the local session-scoped Playwright loop.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        executor.submit(_shopify_and_security_read_only).result()
+
+
+def _shopify_and_security_read_only():
     assert (ROOT / "cloudflare/src/expanded.js").read_bytes() == (ROOT / "scanner/expanded_checks.js").read_bytes()
     source = node("import {inspectExpanded} from './cloudflare/src/expanded.js'; console.log(inspectExpanded.toString())")
     html = """<!doctype html><html><head><title>Fixture</title><script>window.Shopify={};</script>
@@ -103,4 +110,5 @@ console.log(JSON.stringify({home:await home().text(),client:clientScript,report:
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             await browser.close()
 
-    asyncio.run(run())
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        executor.submit(lambda: asyncio.run(run())).result()
