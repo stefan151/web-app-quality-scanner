@@ -7,6 +7,7 @@ document.addEventListener('submit', async function(event) {
   event.preventDefault();
   if (form.dataset.busy === 'yes') return;
   form.dataset.busy = 'yes';
+  form.querySelector('[data-audit-error]')?.remove();
   const button = form.querySelector('button[type="submit"], button');
   const scanning = form.getAttribute('action') !== '/forget';
   const body = new URLSearchParams(new FormData(form));
@@ -15,7 +16,7 @@ document.addEventListener('submit', async function(event) {
   let timer;
   if (button) { button.disabled = true; button.textContent = scanning ? 'Auditing website…' : 'Removing report…'; }
   form.setAttribute('aria-busy', 'true');
-  if (progress) { progress.hidden = false; const elapsed = progress.querySelector('[data-elapsed]'); timer = setInterval(() => { if (elapsed) elapsed.textContent = Math.floor((Date.now()-start)/1000) + ' seconds elapsed'; }, 500); }
+  if (progress) { progress.hidden = false; const elapsed = progress.querySelector('[data-elapsed]'); timer = setInterval(() => { if (elapsed) elapsed.textContent = Math.floor((Date.now()-start)/1000) + 's elapsed'; }, 1000); }
   try {
     const response = await fetch(form.action, {method:'POST', body, credentials:'same-origin', headers:{'Accept':'text/html'}});
     const html = await response.text();
@@ -29,7 +30,7 @@ document.addEventListener('submit', async function(event) {
     if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
     current.scrollIntoView({block:'start', behavior:'auto'});
   } catch (_) {
-    if (progress) { progress.hidden = false; progress.replaceChildren(document.createTextNode('Connection interrupted. Refresh the page to check whether your audit finished.')); }
+    if (progress) { progress.hidden = false; progress.hidden = true; let message=form.querySelector('[data-audit-error]'); if(!message){message=document.createElement('p');message.dataset.auditError='yes';message.setAttribute('role','alert');form.append(message);}message.textContent='Connection interrupted. Refresh the page to check whether your audit finished.'; }
     else { const message=document.createElement('p');message.textContent='Connection interrupted. Refresh to check the result.';form.append(message); }
     if (button) { button.disabled = false; button.textContent = scanning ? 'Try again' : 'Try again'; }
     form.setAttribute('aria-busy', 'false'); form.dataset.busy = 'no';

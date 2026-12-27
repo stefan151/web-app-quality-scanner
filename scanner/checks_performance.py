@@ -15,7 +15,7 @@ OBSERVER_SCRIPT = """() => {
 def check_performance(page: Page, url: str, log: NetworkLog) -> tuple[dict[str, float | None], list[Finding]]:
     data = page.evaluate("""() => {const n=performance.getEntriesByType('navigation')[0];
       const resources=performance.getEntriesByType('resource');
-      return {metrics:{ttfb_ms:n ? n.responseStart-n.requestStart:null,dcl_ms:n?.domContentLoadedEventEnd || null,
+      return {metrics:{ttfb_ms:n ? n.responseStart:null,dcl_ms:n?.domContentLoadedEventEnd || null,
         load_ms:n?.loadEventEnd || null, fcp_ms:performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? null,
         observed_resource_count:resources.length, observed_encoded_resource_bytes:resources.reduce((sum,r)=>sum+r.encodedBodySize,0),
         ...(window.__qaVitals || {lcp_ms:null,cls:null})},
@@ -28,8 +28,8 @@ def check_performance(page: Page, url: str, log: NetworkLog) -> tuple[dict[str, 
 
     for metric, limit in (
         ("ttfb_ms", 800),
-        ("dcl_ms", 2500),
-        ("load_ms", 4000),
+        ("dcl_ms", 1500),
+        ("load_ms", 3000),
         ("fcp_ms", 1800),
         ("lcp_ms", 2500),
         ("cls", 0.1),

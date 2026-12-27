@@ -14,15 +14,15 @@ test('direct scan, reports, guest limits, retry and global cap',async()=>{
   const request=(ip,cookie,host='lexbench.net')=>call('/request',{host,authorized:'yes'},cookie,ip);
   const session=r=>r.headers.get('set-cookie').split(';')[0];
   let r=await call('/');const a=session(r);const landing=await r.text();
-  assert.match(a,/__Host-lexbench-guest=/);assert.match(landing,/No account required/i);assert.match(landing,/data-audit-progress/);assert.match(landing,/audit-client.js/);
+  assert.match(a,/__Host-lexbench-guest=/);assert.match(landing,/No account required/i);assert.match(landing,/data-audit-progress/);assert.match(landing,/audit-client.js/);assert.match(landing,/scan-sweep/);assert.match(landing,/role="progressbar"/);
   assert.doesNotMatch(landing,/Example preview|href="\/signup"|href="\/login"|DNS TXT/);assert.equal(r.headers.get('referrer-policy'),'same-origin');
   assert.match(r.headers.get('content-security-policy'),/script-src 'self'/);
   assert.match(await (await call('/audit-client.js')).text(),/await fetch\(form.action/);
   assert.equal((await call('/signup')).status,303);assert.equal((await call('/request',{host:'lexbench.net',authorized:'yes'},null,'192.0.2.1','https://example.org')).status,403);
   assert.match(await (await call('/request',{host:'lexbench.net'})).text(),/Confirm that you are authorized/);
   assert.match(await (await request('192.0.2.1',a,'example.com')).text(),/not available/);
-  r=await request('192.0.2.1',a);assert.equal(r.status,200);const html=await r.text();assert.match(html,/Completed/);assert.match(html,/What passed/);assert.match(html,/img#hero/);assert.match(html,/Image alternative text/);assert.match(html,/Recommended fix/);assert.match(html,/lexbench.net\/contact\//);assert.equal(launches,1);
-  const data=await (await call('/report',null,a)).json();assert.equal(data.version,2);assert.ok(data.summary.pass>0);assert.ok(data.summary.issue>0);assert.equal(data.checks.find(x=>x.title==='Image alternative text').state,'issue');assert.equal(data.checks.find(x=>x.title==='Button names').state,'pass');
+  r=await request('192.0.2.1',a);assert.equal(r.status,200);const html=await r.text();assert.match(html,/Completed/);assert.match(html,/Limited \/ not tested/);assert.match(html,/Performance at a glance/);assert.match(html,/Good:/);assert.match(html,/What passed/);assert.match(html,/img#hero/);assert.match(html,/Image alternative text/);assert.match(html,/Recommended fix/);assert.match(html,/lexbench.net\/contact\//);assert.equal(launches,1);
+  const data=await (await call('/report',null,a)).json();assert.equal(data.version,3);assert.ok(data.summary.pass>0);assert.ok(data.summary.issue>0);assert.equal(data.checks.find(x=>x.title==='Image alternative text').state,'issue');assert.equal(data.checks.find(x=>x.title==='Button names').state,'pass');
   assert.equal((await call('/report')).status,404);
   await call('/forget',{},a);assert.match(await (await request('192.0.2.1',a,'www.lexbench.net')).text(),/free audit is used/);assert.equal(launches,1);
   assert.match(await (await request('192.0.2.1')).text(),/free audit is used/);

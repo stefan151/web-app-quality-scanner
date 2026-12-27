@@ -107,6 +107,21 @@ def render_html(report: AuditReport, directory: Path) -> str:
         findings.append(
             f'<article data-severity="{f.severity.value}"><div class="kicker"><span class="badge {f.severity.value}">{f.severity.value}</span> {esc(f.category)} {" · " + esc(f.owasp) if f.owasp else ""}</div><h3>{esc(f.title)}</h3><p class="url">{esc(f.url)}</p><p>{esc(f.description)}</p><div><b>Recommendation</b><p>{esc(f.recommendation)}</p></div><details><summary>Evidence</summary><pre>{esc(json.dumps(f.evidence, ensure_ascii=False, indent=2))}</pre></details></article>'
         )
+    timing_thresholds = {
+        "ttfb_ms": (800, 1800), "dcl_ms": (1500, 3000), "load_ms": (3000, 5000),
+        "fcp_ms": (1800, 3000), "lcp_ms": (2500, 4000), "cls": (0.1, 0.25),
+    }
+
+    def measurement(key, value):
+        if value is None or (key.endswith("_ms") and value <= 0):
+            return "-"
+        if key not in timing_thresholds:
+            return value
+        good, poor = timing_thresholds[key]
+        label = "Good" if value <= good else "Needs improvement" if value <= poor else "Poor"
+        unit = "" if key == "cls" else " ms"
+        return f"{value:g}{unit} · {label}"
+
     page_rows = []
     images = []
     for p in report.pages:
@@ -189,7 +204,7 @@ def render_html(report: AuditReport, directory: Path) -> str:
 <p>Browser: {esc(report.browser)}. Score covers {coverage["unrestricted_checks"]} of {coverage["possible_checks"]} page/category checks. Each unrestricted check contributes 100 for pass, 50 for warning or 0 for failure. This is a review index, not a benchmark or certification.</p>
 <h2>Priorities</h2><div class="scroll"><table><thead><tr><th>Severity</th><th>Issue</th><th>Affected URLs</th><th>Observations</th></tr></thead><tbody>{priorities or '<tr><td colspan="4">No non-informational observations recorded.</td></tr>'}</tbody></table></div>
 <h2>Quality coverage</h2><p>Counts are page-level outcomes; imported observations are separate. Pass means no warning or failure was recorded by the checks performed, not certification. Limited means no warning or failure was recorded, but render-affecting requests were blocked. Warnings and failures may also be affected by these restrictions; review the page coverage before interpreting them.</p><div class="scroll"><table><thead><tr><th>Category</th><th>Pass</th><th>Warn</th><th>Fail</th><th>Limited</th><th>Not checked</th><th>Findings</th><th>Imported</th></tr></thead><tbody>{rows}</tbody></table></div>
-<h2>Page measurements</h2><p>Single synthetic run; interception overhead, blocked resources and bounded hydration can affect timings. Missing observations shown as -. CLS is unitless; timing values are milliseconds. Resource counts and encoded bytes include only available browser timing entries, not total network transfer.</p><div class="scroll"><table><thead><tr><th>Page</th><th>Status</th><th>Coverage</th><th>TTFB</th><th>DCL</th><th>Load</th><th>FCP</th><th>LCP</th><th>CLS</th><th>Resources</th><th>Encoded bytes</th></tr></thead><tbody>{"".join(page_rows)}</tbody></table></div>
+<h2>Page measurements</h2><p>Single synthetic run; interception overhead, blocked resources and bounded hydration can affect timings. Missing observations shown as -. CLS is unitless; timing values are milliseconds. Good / Needs improvement / Poor describe observed samples only. Good thresholds: TTFB 800 ms, DOM ready 1500 ms, load 3000 ms, FCP 1800 ms, LCP 2500 ms and CLS 0.1. DOM ready and load use LexBench targets; others use web.dev guidance. Resource counts and encoded bytes include only available browser timing entries, not total network transfer.</p><div class="scroll"><table><thead><tr><th>Page</th><th>Status</th><th>Coverage</th><th>TTFB</th><th>DCL</th><th>Load</th><th>FCP</th><th>LCP</th><th>CLS</th><th>Resources</th><th>Encoded bytes</th></tr></thead><tbody>{"".join(page_rows)}</tbody></table></div>
 {axe_section}{lighthouse}{comparison}<h2>Findings</h2><div class="filters"><button class="badge" data-filter="ALL" aria-pressed="true">All</button>{badges}</div><p id="count" aria-live="polite">{s["findings_total"]} observations</p>{"".join(findings) or "<p>No observations recorded; review coverage above.</p>"}
 <h2>Viewport evidence</h2><div class="evidence">{"".join(images) or "<p>No screenshots captured.</p>"}</div><h2>Scope notes</h2><ul>{warnings or "<li>No metadata or import warnings.</li>"}<li>Exact origin only; no form submissions, injected payloads or active exploitation.</li><li>Active mode adds bounded, unauthenticated HEAD verification on previously audited public pages, not exploit attempts.</li><li>External assets and disallowed routes are blocked. Automated read-only requests can have server-defined effects; scope must be authorized.</li></ul><footer>Passive checks and read-only verification are indicators, not confirmed vulnerabilities, compliance certification, or a replacement for a full manual penetration test. Review in context before remediation. OWASP labels reference the 2021 taxonomy for consistency.</footer></main>
 <script>document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{{let count=0;document.querySelectorAll('[data-filter]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));document.querySelectorAll('article[data-severity]').forEach(a=>{{a.hidden=b.dataset.filter!=='ALL'&&a.dataset.severity!==b.dataset.filter;if(!a.hidden)count++;}});document.getElementById('count').textContent=count+' observations';}}));</script></body></html>"""

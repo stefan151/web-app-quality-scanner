@@ -64,6 +64,7 @@ python -m pytest tests/test_audit_runner.py tests/test_api_baseline.py --target=
 | SEO | Titles, duplicates, meta descriptions, canonical and Open Graph tags, JSON-LD syntax and indexing directives |
 | Security | Cookie flags, security headers, mixed content, CORS and CSRF field indicators |
 | Privacy | Blocked external dependency hosts; does not test tracking, cookies before consent or legal compliance |
+| Storefront & sales | Shopify/storefront detection, product offer price/currency metadata, sales CTA anchors, variant options and detached native quantity/email boundary validation; no cart or payment actions |
 
 ## Reports
 
@@ -71,7 +72,7 @@ python -m pytest tests/test_audit_runner.py tests/test_api_baseline.py --target=
 - `reports/audit_report.json` – page results, timings, findings, evidence, scan mode and coverage.
 - `reports/assets/` – individual screenshots.
 
-The scorecard includes issue priorities grouped by affected URLs, category coverage, browser measurements and a quality index. Each unrestricted page/category contributes 100 for a pass, 50 for a warning or 0 for a failure. Restricted or incomplete checks do not contribute to the score. Coverage is always displayed; no score is produced if there are no unrestricted checks. Imported ZAP and Lighthouse results do not alter that score. Regression comparisons count matching observation types, not individual changed DOM elements, and never mark findings resolved solely because a page was skipped.
+Timing measurements show Good, Needs improvement or Poor against web.dev guidance and LexBench DOM/load thresholds; restricted synthetic runs may understate real loading times. The scorecard includes issue priorities grouped by affected URLs, category coverage, browser measurements and a quality index. Each unrestricted page/category contributes 100 for a pass, 50 for a warning or 0 for a failure. Restricted or incomplete checks do not contribute to the score. Coverage is always displayed; no score is produced if there are no unrestricted checks. Imported ZAP and Lighthouse results do not alter that score. Regression comparisons count matching observation types, not individual changed DOM elements, and never mark findings resolved solely because a page was skipped.
 
 Generated reports are ignored by Git. Review them before sharing: URLs, console messages, page text and screenshots may still contain sensitive information even with basic redaction. The scanner does not require an API key or store login credentials.
 

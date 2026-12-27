@@ -19,6 +19,7 @@ include = ["scanner*", "portal*"]
 
 [tool.setuptools.package-data]
 portal = ["templates/*.html"]
+scanner = ["expanded_checks.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

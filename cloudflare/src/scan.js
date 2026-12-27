@@ -1,5 +1,6 @@
 import {requestAllowed} from './core.js';
 import {buildReport} from './report.js';
+import {inspectExpanded} from './expanded.js';
 
 function safePath(raw){try{const u=new URL(raw);if(!['https:','http:'].includes(u.protocol))return '[non-web resource]';return `${u.hostname}${u.pathname.split('/').map(s=>s.length>64||/^[a-f0-9]{24,}$/i.test(s)?'[redacted]':s).join('/')}`.slice(0,220);}catch{return '[unknown resource]';}}
 
@@ -28,7 +29,7 @@ export function inspectDocument(){
 
 export async function scanPage(env,host,launch){
   const start=Date.now(),target=`https://${host}/`;let browser,ctx,closed=false;
-  const network={blocked:0,failed:0,httpErrors:0,jsErrors:0,consoleErrors:0,requests:0,loadComplete:false,httpEvidence:[],failedEvidence:[],jsEvidence:[],consoleEvidence:[]};
+  const network={blocked:0,failed:0,httpErrors:0,jsErrors:0,consoleErrors:0,requests:0,loadComplete:false,httpEvidence:[],failedEvidence:[],jsEvidence:[],consoleEvidence:[],assetResponses:0,uncachedAssets:0,uncompressedAssets:0,assetCacheEvidence:[],assetCompressionEvidence:[]};
   const blockedRequests=new WeakSet();const evidence=(list,item)=>{if(list.length<8&&!list.includes(item))list.push(item);};
   const run=async()=>{
     browser=await launch(env.BROWSER,{guardrails:{allowedDomains:[host]}});if(closed){await browser.close();throw Error('Scan timed out');}
@@ -42,10 +43,14 @@ export async function scanPage(env,host,launch){
     page.on('response',r=>{if(r.status()>=400){network.httpErrors++;evidence(network.httpEvidence,`HTTP ${r.status()} — ${safePath(r.url())}`);}});
     const nav=await page.goto(target,{waitUntil:'domcontentloaded',timeout:20000});if(!nav||!requestAllowed(page.url(),'GET',host))throw Error('Page redirected outside the approved website');
     if(typeof page.waitForLoadState==='function'){try{await page.waitForLoadState('load',{timeout:3000});network.loadComplete=true;}catch{}}
-    const desktop=await page.evaluate(inspectDocument);await page.setViewportSize({width:390,height:844});
+    const desktop=await page.evaluate(inspectDocument);let expanded;try{expanded=await page.evaluate(inspectExpanded);}catch{}await page.setViewportSize({width:390,height:844});
     if(typeof page.waitForTimeout==='function')await page.waitForTimeout(250);
     const mobile=await page.evaluate(inspectDocument);const headers=await nav.allHeaders();
-    return buildReport({host,status:nav.status(),desktop,mobile,headers,network});
+    // Only flag presence/configuration, never retain cookie values or raw headers.
+    let cookieHeaders=null;
+    try{if(typeof nav.headerValues==='function')cookieHeaders=await nav.headerValues('set-cookie');}catch{}
+    const cookies=Array.isArray(cookieHeaders)?cookieHeaders.slice(0,100).map(v=>({secure:/;\s*secure(?:\s*;|\s*$)/i.test(v),httpOnly:/;\s*httponly(?:\s*;|\s*$)/i.test(v),sameSite:/;\s*samesite\s*=\s*(?:strict|lax|none)(?:\s*;|\s*$)/i.test(v),sameSiteNone:/;\s*samesite\s*=\s*none(?:\s*;|\s*$)/i.test(v)})):null;
+    return buildReport({host,status:nav.status(),desktop,mobile,headers,network,expanded,cookies});
   };
   let timer;try{return await Promise.race([run(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Scan time limit exceeded')),40000);})]);}finally{closed=true;clearTimeout(timer);if(browser){try{await browser.close();}catch{}}}
 }

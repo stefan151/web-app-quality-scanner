@@ -20,6 +20,7 @@ from .checks_privacy import check_external_dependencies
 from .checks_quality import check_quality
 from .checks_reliability import NetworkLog, correlate_links, exact_link
 from .checks_security import check_security
+from .checks_storefront import check_storefront
 from .checks_ui_ux import VIEWPORTS, check_ui
 from .models import CATEGORIES, AuditReport, PageResult, Severity, finding, safe_url
 
@@ -514,6 +515,12 @@ class Crawler:
             result.findings.extend(check_a11y_seo(page, url))
             result.findings.extend(check_security(page, url, router.document.get("headers", {}), log))
             result.findings.extend(check_quality(page, url, router.document.get("headers", {})))
+            result.checks["storefront"], storefront_findings = check_storefront(page, url)
+            result.findings.extend(storefront_findings)
+            if result.checks["storefront"]["type"] != "Not detected":
+                # Real transactions are deliberately not executed, even on local scans.
+                result.checked_categories.append("Storefront & sales")
+                result.limited_categories.append("Storefront & sales")
             if self.config.axe:
                 axe_findings, result.checks["axe"] = run_axe(page, url)
                 result.findings = merge_axe(result.findings, axe_findings)
@@ -548,7 +555,7 @@ class Crawler:
             # A blocked network view is not sufficient to certify privacy or consent behavior.
             result.limited_categories.append("Privacy")
             links = page.locator("a[href]").evaluate_all("els => els.slice(0,500).map(a => a.href)")
-            result.checked_categories.extend(CATEGORIES)
+            result.checked_categories.extend(cat for cat in CATEGORIES if cat != "Storefront & sales")
         except Error as exc:
             result.skipped_reason = "Partial audit: browser evaluation failed"
             result.findings.append(

@@ -16,7 +16,7 @@ class Severity(StrEnum):
     INFO = "INFO"
 
 
-CATEGORIES = ("Reliability", "Performance", "UI/UX", "Accessibility", "SEO", "Security", "Privacy")
+CATEGORIES = ("Reliability", "Performance", "UI/UX", "Accessibility", "SEO", "Security", "Privacy", "Storefront & sales")
 
 
 def safe_url(url: str) -> str:
